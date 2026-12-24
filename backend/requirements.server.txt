@@ -1,0 +1,12 @@
+# 服务器用的精简依赖清单（deploy.sh 会优先用它）
+#
+# 为什么不用 requirements.txt：那份是在 Windows 上用 `pip freeze` 冻结的整台虚拟环境，
+# 六十多个包里大半是 fastapi[standard] 顺带装进来的，还有 colorama 这类 Windows 专用包。
+# 拿到 Linux 上装，慢，而且只要有一个包没对应的 wheel 就会编译失败、整条部署卡住。
+#
+# 这个项目真正需要的就四样。
+
+fastapi[standard]>=0.115
+snownlp>=0.12.3
+pypinyin>=0.53
+python-dotenv>=1.0

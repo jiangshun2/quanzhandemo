@@ -1,0 +1,36 @@
+# 依赖
+node_modules/
+
+# Next.js 产物
+.next/
+out/
+
+# 构建结果
+build/
+dist/
+
+# Python
+backend/.venv/
+__pycache__/
+*.pyc
+
+# 数据库与日志：线上产生的运行数据，不进 Git
+backend/history.db
+backend/backend.log
+backend/backend.pid
+
+# 编辑器
+.vscode/*
+!.vscode/extensions.json
+# 编辑器插件（Modernize 之类）生成的运行时缓存
+.github/modernize/
+
+# 杂项
+.DS_Store
+*.log
+
+# 配置：里面的值因机器而异，一律不进 Git
+.env
+.env.*
+# ……但示例文件要进，它是给下一台机器看的说明书
+!.env.example
