@@ -96,55 +96,138 @@ npm run build
 
 成功后会多出一个 `out/` 目录，里面是纯 HTML/CSS/JS。这就是要往服务器上放的东西。
 
-## 上线（Linux 服务器）
+## 部署到服务器
 
-前提：服务器上装好 Python 3.10+、Node.js 18+、Nginx，且 Nginx 站点根目录已经指向本项目的 `out/`、监听 80 端口（配置见 `nginx-zero-to-tech.conf`）。
+前提：服务器上已装好 Python 3.10+、Node.js 18+ 和 Nginx。
 
-```bash
-# 1. 把代码弄上去
-#    Windows 上先在本目录跑：pwsh -File make-zip.ps1
-#    再把 7.1-上线版-上传.zip 用 WinSCP/scp 传上去，服务器上解压：
-ssh 用户名@服务器IP
-mkdir -p ~/zero-to-tech && cd ~/zero-to-tech
-unzip -o 上传包.zip
-
-# 2. 写两份配置（值按服务器改）
-cp .env.example .env.production
-vim .env.production                 # NEXT_PUBLIC_API_BASE_URL=http://服务器IP:8000
-
-cp backend/.env.example backend/.env
-vim backend/.env                    # ALLOWED_ORIGINS=http://服务器IP
-
-# 3. 一键上线（体检配置 → 装依赖 → 前端构建 → venv → 后台起后端 → 自检）
-bash deploy.sh
-```
-
-`deploy.sh` 干的就是课件里手敲的那几步：
+**1. 拉取代码**
 
 ```bash
-npm install && npm run build                          # 前端 → out/
-python3 -m venv --prompt=zero-to-tech .venv           # 首次才需要
-source .venv/bin/activate && pip install -r requirements.server.txt
-nohup .venv/bin/fastapi run > backend.log 2>&1 &      # 断开 SSH 也不停
+cd ~/zero-to-tech
+git pull
 ```
 
-**4. 放行端口**：云平台控制台的安全组 / 防火墙，放行 `80`（Nginx）和 `8000`（FastAPI）。8000 不放行，页面会打开但分析一直报错。
-
-**5. 验证**
+**2. 前端：装依赖、写配置、构建**
 
 ```bash
-curl localhost:8000/api/health
-# {"status":"ok","allowed_origins":["http://你的IP"]}
-
-curl -X POST localhost:8000/api/analyze \
-  -H "Content-Type: application/json" \
-  -d '{"text":"今天的风很轻"}'
-
-tail -f backend.log            # 看日志
-bash stop.sh                   # 停掉后端
+npm install
+cp .env.example .env.production   # 按下面「配置说明」填好（线上留空）
+npm run build                     # 产物进 out/，由 Nginx 提供服务
 ```
 
-浏览器打开 `http://服务器IP`，做一次分析、看历史记录；再换一个浏览器试一次，两边的历史应该互相看不到。
+**3. 后端：建环境、装依赖、写配置**
+
+```bash
+cd backend
+python3 -m venv --prompt=zero-to-tech .venv   # 首次部署才需要
+source .venv/bin/activate
+pip install -r requirements.server.txt   # 服务器用精简清单，别装 Windows 全量 requirements.txt
+cp .env.example .env              # 按下面「配置说明」填好
+```
+
+**4. 后端：委托给 systemd**（首次部署才需要）
+
+新建 `/etc/systemd/system/zero-backend.service`：
+
+```ini
+[Unit]
+Description=zero-to-tech backend
+
+[Service]
+User=ubuntu
+WorkingDirectory=/home/ubuntu/zero-to-tech/backend
+ExecStart=/home/ubuntu/zero-to-tech/backend/.venv/bin/fastapi run --host 127.0.0.1
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl start zero-backend     # 启动
+sudo systemctl enable zero-backend    # 开机自启
+sudo systemctl status zero-backend    # 看到 active (running) 就对了
+```
+
+**5. Nginx：静态文件 ＋ `/api/` 反向代理**（首次部署才需要）
+
+编辑 `/etc/nginx/sites-enabled/default`：
+
+```nginx
+server {
+    listen 80 default_server;
+    server_name _;
+
+    root /home/ubuntu/zero-to-tech/out;
+    index index.html;
+
+    location / {
+        try_files $uri $uri.html $uri/ =404;
+    }
+
+    location /api/ {
+        proxy_pass http://127.0.0.1:8000;     # 末尾不要加斜杠
+
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+```
+
+```bash
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+**6. 安全组 / 防火墙**
+
+只放行 **22（SSH）** 和 **80（HTTP）**。**8000 不要放行**——后端只监听 `127.0.0.1`，由 Nginx 转发进去。
+
+**7. 验证**
+
+```bash
+curl localhost/api/profile        # 服务器本机，注意不带端口
+```
+
+浏览器访问 `http://服务器IP`，做一次分析、看一眼历史记录。换个无痕窗口再试，两边的历史应该互相看不到。
+
+
+### Altare 沙盒实测差异（2026-12-28）
+
+上面是通用真服务器写法。实际部署在 Altare 免费沙盒时，以下几点不同，照抄通用版会全错：
+
+- **没有 systemd**：沙盒是容器，1 号进程不是 systemd，`systemctl` 用不了。后端改用 supervisor 托管：`apt install -y supervisor`，配置写 `/etc/supervisor/conf.d/backend.conf`（`command=.../fastapi run --host 127.0.0.1 --port 28572`、`autorestart=true`、日志写 `/root/backend.log` 并设 10MB×3 轮转）；supervisord 本身也要手动启动：`supervisord -c /etc/supervisor/supervisord.conf`。沙盒重启后 supervisord 和 nginx 都不会自启，需手动拉起。
+- **端口不是 80/8000**：Altare 只给分配的额外端口。前端 nginx 监听 `28569`，后端 uvicorn 监听 `127.0.0.1:28572`，nginx 的 `proxy_pass` 相应写 `http://127.0.0.1:28572`（末尾仍不加斜杠）。域名 app.shunjiang.ccwu.cc 经 Cloudflare 灰云 CNAME 指到沙盒 28569 端口。
+- **路径和用户**：root 用户，项目在 `/root/quanzhandemo`，nginx 的 `root` 写 `/root/quanzhandemo/out`，站点配置放 `/etc/nginx/sites-available/quanzhandemo` 并链接到 `sites-enabled/`。
+- **try_files**：实测用 `try_files $uri $uri/ /index.html;`（单页回退），与上面通用版的 `$uri.html` 写法不同，二选一以实测为准。
+- **前端配置**：`.env.production` 里 `NEXT_PUBLIC_API_BASE_URL=` 留空，同源走 nginx 转发；改完必须重新 `npm run build`。
+- **换进程管理器前先停旧进程**：旧 nohup 后端占着端口时新进程绑不上，会 crash loop。先 `pkill -f "fastapi run"`、确认端口空出，再让 supervisor 接管。
+- **验证**：`curl -s http://127.0.0.1:28569/api/health` 从前端端口拿到后端 health，`ss -tlnp | grep 28572` 应显示 `127.0.0.1:28572`。
+
+## 日常发布
+
+```bash
+cd ~/zero-to-tech
+git pull
+
+npm run build                          # 前端改了才需要
+sudo systemctl restart zero-backend    # 后端改了才需要
+```
+
+## 常用运维命令
+
+```bash
+sudo systemctl status zero-backend     # 看状态
+sudo systemctl restart zero-backend    # 重启
+sudo systemctl stop zero-backend       # 停掉
+journalctl -u zero-backend -f          # 实时看日志（Ctrl+C 退出）
+journalctl -u zero-backend -n 50       # 看最后 50 行
+
+sudo nginx -t                          # 改完 Nginx 配置先验语法
+sudo systemctl reload nginx            # 再让它重读
+```
 
 ## 配置说明
 
@@ -152,7 +235,7 @@ bash stop.sh                   # 停掉后端
 
 | 键 | 说明 | 本地 | 线上 |
 | --- | --- | --- | --- |
-| `NEXT_PUBLIC_API_BASE_URL` | 后端接口地址 | `http://localhost:8000` | `http://服务器IP:8000` |
+| `NEXT_PUBLIC_API_BASE_URL` | 后端接口地址 | `http://localhost:8000` | 留空（同源，请求走相对路径 `/api/...`，由 Nginx 转发） |
 
 **后端**：`backend/.env`
 
@@ -178,9 +261,10 @@ bash stop.sh                   # 停掉后端
 2. **`NEXT_PUBLIC_` 是构建时烧进去的。** 改完 `.env.production` 必须重新 `npm run build`，光重启 Nginx 没用。检查办法：`grep -r "8000" out/_next/static/ | head` 看烧进去的是不是新地址。
 3. **`allow_origins=["*"]` 和 `allow_credentials=True` 不能共存。** 浏览器会直接拒掉带 cookie 的跨源响应，所以名单必须写具体地址，并放进 `.env`。
 4. **前端 `fetch` 忘了 `credentials: "include"`。** 症状是每次分析都成功，但历史一条也没有（后端每次都当新访客）。本工程的 `InputCard.jsx`、`TextLabView.jsx` 都已加上。
-5. **8000 端口没放行。** 页面能打开、点分析转圈报错。安全组和服务器本机防火墙（`ufw allow 8000` / `firewall-cmd`）都要看。
-6. **`nohup` 起的进程 SSH 一断就没了。** 说明 `&` 丢了或没写 `nohup`；另外 SQLite 用的是 `storage.py` 里的绝对路径，不要改成相对路径，否则换目录启动会生成一个新的空库。
+5. **8000 端口不要放行。** 新架构下后端只监听 `127.0.0.1:8000`，由 Nginx 反向代理转发 `/api/`；安全组只放行 22 和 80。页面能打开但分析报错，先在服务器本机 `curl localhost/api/health`，再看 `journalctl -u zero-backend -n 50`。
+6. **换进程管理器前先停旧进程。** 旧的 nohup 后端还占着 8000 时，systemd 拉起的新后端绑不上端口，会反复崩溃重启（crash loop，`systemctl status` 里 PID 一直变、uptime 永远几秒）。先杀旧进程、确认端口空出来，再 `systemctl start`。另外 SQLite 用的是 `storage.py` 里的绝对路径，不要改成相对路径，否则换目录启动会生成一个新的空库。
 
 ## 下一节（7.2）预告
 
-`nohup` + 8000 端口这套只是"先上线"。7.2 会把它换掉：`systemd` 负责常驻和开机自启，Nginx 反向代理把 `/api` 收到同一个域名下——那时候跨源和 cookie 的麻烦一起消失，`.env` 里的 `ALLOWED_ORIGINS` 也就不再是主角。
+`nohup` + 8000 端口那套"先上线"已经换掉：现在 `systemd` 负责后端常驻和开机自启，Nginx 反向代理把 `/api/` 收到同一个域名下，前端同源请求、后端只监听本机。下一步是上 HTTPS，届时 `COOKIE_SECURE` 改为 `1`。
+
