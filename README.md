@@ -1,6 +1,6 @@
-# zero to tech · 7.5 PostgreSQL 版（文字实验室）
+# zero to tech · 7.6 CI/CD 版（文字实验室）
 
-6.6 会话版的完整工程，先经 7.1 上线、7.2 systemd + Nginx 反代，7.5 把存储从 SQLite 切换到 PostgreSQL。
+6.6 会话版的完整工程，先经 7.1 上线、7.2 systemd + Nginx 反代，7.5 把存储从 SQLite 切换到 PostgreSQL，7.6 用 GitHub Actions 实现推代码自动发布。
 拿到这个文件夹，`npm install` + `pip install -r requirements.txt` 就能本地跑；按下面的步骤走一遍，就能挂到公网 IP 上。
 
 > 和 `零到全栈代码\7.1先上线——最朴素的部署方案\` 里那 31 个片段的关系：
@@ -20,6 +20,7 @@
 | `components/*` | `fetch` 加 `credentials: "include"` | 不带这句，浏览器不把会话 cookie 发给 8000 端口 |
 | `deploy.sh` / `stop.sh` / `nginx-zero-to-tech.conf` | 新增 | nohup 起的进程得自己记账、自己杀 |
 | `backend/storage.py`（7.5） | SQLite 换 PostgreSQL：psycopg 驱动、占位符 `?`→`%s`、自增主键 `AUTOINCREMENT`→`SERIAL` | PG 是服务式数据库，并发写、权限、备份都比单文件强；函数名不变，`main.py` 不用改 |
+| `.github/workflows/deploy.yml`（7.6） | 新增 GitHub Actions 工作流：推 `main` 自动构建前端、SSH 更新后端、rsync 上传页面，带并发控制 | 部署步骤记在文件里不靠人脑，每次发布走同一套检查 |
 
 ## 目录
 
@@ -206,9 +207,12 @@ curl localhost/api/profile        # 服务器本机，注意不带端口
 - **前端配置**：`.env.production` 里 `NEXT_PUBLIC_API_BASE_URL=` 留空，同源走 nginx 转发；改完必须重新 `npm run build`。
 - **换进程管理器前先停旧进程**：旧 nohup 后端占着端口时新进程绑不上，会 crash loop。先 `pkill -f "fastapi run"`、确认端口空出，再让 supervisor 接管。
 - **PostgreSQL（2026-12-29 实测）**：沙盒容器里 apt 装 PG 不会自动建集群，手动初始化：`mkdir -p /root/pgdata && chown postgres:postgres /root/pgdata && chmod 700 /root/pgdata`，再 `su postgres -c "/usr/lib/postgresql/16/bin/initdb -D /root/pgdata"`，启动 `su postgres -c "/usr/lib/postgresql/16/bin/pg_ctl -D /root/pgdata -l /root/pg.log start"`。PG 监听默认端口 5432（5845 那次是进程号 PID，不是端口，别看混 `ss -tlnp` 的输出）。沙盒重启后 PG 不自启，需手动 `pg_ctl` 拉起，且要在后端启动之前。
+- **GitHub Actions 自动部署（2026-12-29 实测）**：工作流 `.github/workflows/deploy.yml` 推 `main` 触发。Secrets 里 `DEPLOY_KEY` 放专用私钥全文（首尾 `BEGIN/END OPENSSH PRIVATE KEY` 两行不能少，少了报 `error in libcrypto`）；Variables 里 `DEPLOY_HOST`/`DEPLOY_USER`/`DEPLOY_PORT`/`SSH_HOST_KEY` 一个变量一个值，分开建。沙盒 SSH 入口是 Altare 转发端口 28529、root 账号；容器里没有 `/etc/ssh/ssh_host_ed25519_key.pub`，主机公钥用 `ssh-keyscan -p 28529 nl-ams04.altare.global` 从外面取。沙盒需先 `apt-get install -y rsync` 才能接收前端产物。后端重启后健康检查要带重试（`curl --retry 10 --retry-connrefused`），后端启动要好几秒。推工作流文件要求 token 带 `workflow` 权限。
 - **验证**：`curl -s http://127.0.0.1:28569/api/health` 从前端端口拿到后端 health，`ss -tlnp | grep 28572` 应显示 `127.0.0.1:28572`。
 
 ## 日常发布
+
+7.6 之后日常发布不用登服务器：本地改完推 `main`，GitHub Actions 自动构建前端、更新后端、上传页面，在仓库 Actions 页看运行结果。手动发布留作兜底：
 
 ```bash
 cd ~/zero-to-tech
@@ -254,7 +258,7 @@ sudo systemctl reload nginx            # 再让它重读
 | `backend/requirements.server.txt` | 服务器（`deploy.sh` 优先用它） | 五行，只列真正需要的包（含 7.5 新增的 psycopg） |
 | `backend/requirements.txt` | 本地 Windows | `pip freeze` 全量快照，仅作本地记账 |
 
-## 七个坑，都在这条路上踩过
+## 八个坑，都在这条路上踩过
 
 1. **`.env.local` 会压过 `.env.production`。** Next 的加载顺序是
    `.env.production.local → .env.local → .env.production → .env`，
@@ -269,7 +273,9 @@ sudo systemctl reload nginx            # 再让它重读
 
 7. **`storage.py` 导入时不能读 `DATABASE_URL`。** `main.py` 先 `from storage import ...`、后 `load_dotenv()`，storage 在导入那一刻读环境变量会拿到空的，报 `KeyError: DATABASE_URL`，后端直接起不来。连接串要延迟到真正连数据库时再读。另外数据迁移时 `session_id` 必须搬：漏了不报错、条数也对，但访客按 cookie 查不到自己的历史，记录全成孤儿。
 
+8. **GitHub Actions 的 Secrets 和 Variables 是一名一值。** 把多个变量塞进一个 Value、或把私钥粘贴时漏掉首尾两行，工作流都会在 SSH 那步失败（`Bad port ''`、`error in libcrypto`）。另外 trailingSlash 导出的是 `out/text-lab/index.html`，构建检查别写成 `out/text-lab.html`。
+
 ## 下一节预告
 
-部署链路已经完整：Nginx 反向代理把 `/api/` 收到同一个域名下，前端同源请求、后端只监听本机，存储从 SQLite 换成了 PostgreSQL（旧 `history.db` 保留未删，确认无误后再决定去留）。下一步课程是 Docker，届时后端和数据库分开运行、互相连接。
+部署链路已经完整：Nginx 反向代理把 `/api/` 收到同一个域名下，前端同源请求、后端只监听本机，存储是 PostgreSQL，推代码到 `main` 就自动发布。模块 7 到此收官，下一个模块盘点软件开发的江湖。
 
