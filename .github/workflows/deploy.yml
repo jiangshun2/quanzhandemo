@@ -66,8 +66,8 @@ jobs:
             git merge --ff-only "$commit"
             backend/.venv/bin/pip install -r backend/requirements.server.txt
             supervisorctl restart quanzhandemo-backend
-            sleep 3
-            curl -fsS http://127.0.0.1:28572/api/health
+            sleep 5
+            curl -fsS --retry 10 --retry-connrefused --retry-delay 2 http://127.0.0.1:28572/api/health
           SANDBOX
 
       - name: 上传前端构建产物
