@@ -1,6 +1,6 @@
-# zero to tech · 7.1 上线版（文字实验室）
+# zero to tech · 7.5 PostgreSQL 版（文字实验室）
 
-6.6 会话版的完整工程 + 7.1「先上线——最朴素的部署方案」要改的全部东西。
+6.6 会话版的完整工程，先经 7.1 上线、7.2 systemd + Nginx 反代，7.5 把存储从 SQLite 切换到 PostgreSQL。
 拿到这个文件夹，`npm install` + `pip install -r requirements.txt` 就能本地跑；按下面的步骤走一遍，就能挂到公网 IP 上。
 
 > 和 `零到全栈代码\7.1先上线——最朴素的部署方案\` 里那 31 个片段的关系：
@@ -19,6 +19,7 @@
 | `next.config.mjs` | `output: "export"` + `trailingSlash` | build 出纯静态 `out/`，交给 Nginx，不需要 Node 常驻 |
 | `components/*` | `fetch` 加 `credentials: "include"` | 不带这句，浏览器不把会话 cookie 发给 8000 端口 |
 | `deploy.sh` / `stop.sh` / `nginx-zero-to-tech.conf` | 新增 | nohup 起的进程得自己记账、自己杀 |
+| `backend/storage.py`（7.5） | SQLite 换 PostgreSQL：psycopg 驱动、占位符 `?`→`%s`、自增主键 `AUTOINCREMENT`→`SERIAL` | PG 是服务式数据库，并发写、权限、备份都比单文件强；函数名不变，`main.py` 不用改 |
 
 ## 目录
 
@@ -38,8 +39,8 @@
 ├── nginx-zero-to-tech.conf   Nginx 站点配置示例
 └── backend/
     ├── main.py               FastAPI：/api/profile /api/analyze /api/history /api/health
-    ├── storage.py            SQLite，按 session_id 分人
-    ├── requirements.server.txt  服务器用（4 行，deploy.sh 优先用这个）
+    ├── storage.py            PostgreSQL（7.5 起），按 session_id 分人
+    ├── requirements.server.txt  服务器用（5 行，deploy.sh 优先用这个）
     ├── requirements.txt     Windows 上 pip freeze 的全量清单（本地用）
     ├── .env.example          后端配置示例
     └── .env                  本地开发用（已填好；服务器上另建一份）
@@ -58,7 +59,7 @@
 3. **`requirements.txt` 别在 Linux 上直接装。** 它是在 Windows 上 `pip freeze` 出来的整台虚拟环境，
    六十多个包里大半是 `fastapi[standard]` 顺带装进来的，还混着 `colorama` 这种 Windows 专用包，
    Linux 上装得慢、还可能有一个包编译失败把整条部署卡住。
-   `deploy.sh` 会自动优先用 `backend/requirements.server.txt`（只列真正需要的四个）。
+   `deploy.sh` 会自动优先用 `backend/requirements.server.txt`（只列真正需要的五个）。
 
 ## 本地跑起来（Windows PowerShell）
 
@@ -204,6 +205,7 @@ curl localhost/api/profile        # 服务器本机，注意不带端口
 - **try_files**：实测用 `try_files $uri $uri/ /index.html;`（单页回退），与上面通用版的 `$uri.html` 写法不同，二选一以实测为准。
 - **前端配置**：`.env.production` 里 `NEXT_PUBLIC_API_BASE_URL=` 留空，同源走 nginx 转发；改完必须重新 `npm run build`。
 - **换进程管理器前先停旧进程**：旧 nohup 后端占着端口时新进程绑不上，会 crash loop。先 `pkill -f "fastapi run"`、确认端口空出，再让 supervisor 接管。
+- **PostgreSQL（2026-12-29 实测）**：沙盒容器里 apt 装 PG 不会自动建集群，手动初始化：`mkdir -p /root/pgdata && chown postgres:postgres /root/pgdata && chmod 700 /root/pgdata`，再 `su postgres -c "/usr/lib/postgresql/16/bin/initdb -D /root/pgdata"`，启动 `su postgres -c "/usr/lib/postgresql/16/bin/pg_ctl -D /root/pgdata -l /root/pg.log start"`。PG 监听默认端口 5432（5845 那次是进程号 PID，不是端口，别看混 `ss -tlnp` 的输出）。沙盒重启后 PG 不自启，需手动 `pg_ctl` 拉起，且要在后端启动之前。
 - **验证**：`curl -s http://127.0.0.1:28569/api/health` 从前端端口拿到后端 health，`ss -tlnp | grep 28572` 应显示 `127.0.0.1:28572`。
 
 ## 日常发布
@@ -243,15 +245,16 @@ sudo systemctl reload nginx            # 再让它重读
 | --- | --- | --- | --- |
 | `ALLOWED_ORIGINS` | 允许跨源的前端地址，多个用逗号隔开，不能写 `*` | `http://localhost:3000` | `http://服务器IP`（不带端口） |
 | `COOKIE_SECURE` | 走 HTTPS 后设为 `1` | `0` | `0`（7.3 上了 HTTPS 再改 `1`） |
+| `DATABASE_URL` | PostgreSQL 连接串（7.5 新增） | `postgresql://textlab_backend:密码@127.0.0.1:5432/textlab` | 同左，密码只放服务器 `.env`，不进仓库 |
 
 **依赖清单**
 
 | 文件 | 谁用 | 内容 |
 | --- | --- | --- |
-| `backend/requirements.server.txt` | 服务器（`deploy.sh` 优先用它） | 四行，只列真正需要的包 |
+| `backend/requirements.server.txt` | 服务器（`deploy.sh` 优先用它） | 五行，只列真正需要的包（含 7.5 新增的 psycopg） |
 | `backend/requirements.txt` | 本地 Windows | `pip freeze` 全量快照，仅作本地记账 |
 
-## 六个坑，都在这条路上踩过
+## 七个坑，都在这条路上踩过
 
 1. **`.env.local` 会压过 `.env.production`。** Next 的加载顺序是
    `.env.production.local → .env.local → .env.production → .env`，
@@ -262,9 +265,11 @@ sudo systemctl reload nginx            # 再让它重读
 3. **`allow_origins=["*"]` 和 `allow_credentials=True` 不能共存。** 浏览器会直接拒掉带 cookie 的跨源响应，所以名单必须写具体地址，并放进 `.env`。
 4. **前端 `fetch` 忘了 `credentials: "include"`。** 症状是每次分析都成功，但历史一条也没有（后端每次都当新访客）。本工程的 `InputCard.jsx`、`TextLabView.jsx` 都已加上。
 5. **8000 端口不要放行。** 新架构下后端只监听 `127.0.0.1:8000`，由 Nginx 反向代理转发 `/api/`；安全组只放行 22 和 80。页面能打开但分析报错，先在服务器本机 `curl localhost/api/health`，再看 `journalctl -u zero-backend -n 50`。
-6. **换进程管理器前先停旧进程。** 旧的 nohup 后端还占着 8000 时，systemd 拉起的新后端绑不上端口，会反复崩溃重启（crash loop，`systemctl status` 里 PID 一直变、uptime 永远几秒）。先杀旧进程、确认端口空出来，再 `systemctl start`。另外 SQLite 用的是 `storage.py` 里的绝对路径，不要改成相对路径，否则换目录启动会生成一个新的空库。
+6. **换进程管理器前先停旧进程。** 旧的 nohup 后端还占着 8000 时，systemd 拉起的新后端绑不上端口，会反复崩溃重启（crash loop，`systemctl status` 里 PID 一直变、uptime 永远几秒）。先杀旧进程、确认端口空出来，再 `systemctl start`。（7.5 之前 SQLite 用的是 `storage.py` 里的绝对路径，不要改成相对路径，否则换目录启动会生成一个新的空库。）
 
-## 下一节（7.2）预告
+7. **`storage.py` 导入时不能读 `DATABASE_URL`。** `main.py` 先 `from storage import ...`、后 `load_dotenv()`，storage 在导入那一刻读环境变量会拿到空的，报 `KeyError: DATABASE_URL`，后端直接起不来。连接串要延迟到真正连数据库时再读。另外数据迁移时 `session_id` 必须搬：漏了不报错、条数也对，但访客按 cookie 查不到自己的历史，记录全成孤儿。
 
-`nohup` + 8000 端口那套"先上线"已经换掉：现在 `systemd` 负责后端常驻和开机自启，Nginx 反向代理把 `/api/` 收到同一个域名下，前端同源请求、后端只监听本机。下一步是上 HTTPS，届时 `COOKIE_SECURE` 改为 `1`。
+## 下一节预告
+
+部署链路已经完整：Nginx 反向代理把 `/api/` 收到同一个域名下，前端同源请求、后端只监听本机，存储从 SQLite 换成了 PostgreSQL（旧 `history.db` 保留未删，确认无误后再决定去留）。下一步课程是 Docker，届时后端和数据库分开运行、互相连接。
 
