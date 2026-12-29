@@ -7,6 +7,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: textlab-production
+  cancel-in-progress: false
+
 jobs:
   publish:
     runs-on: ubuntu-24.04
@@ -32,3 +36,42 @@ jobs:
           test -s out/index.html
           test -s out/text-lab/index.html
           ls -lh out/index.html out/text-lab/index.html
+
+      - name: 准备 SSH 连接
+        env:
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ vars.DEPLOY_PORT }}
+          SSH_HOST_KEY: ${{ vars.SSH_HOST_KEY }}
+          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+        run: |
+          umask 077
+          mkdir -p ~/.ssh
+          printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/id_ed25519
+          printf '[%s]:%s %s\n' "$DEPLOY_HOST" "$DEPLOY_PORT" "$SSH_HOST_KEY" > ~/.ssh/known_hosts
+          printf '%s\n' 'BatchMode yes' 'StrictHostKeyChecking yes' > ~/.ssh/config
+
+      - name: 在沙盒上更新后端
+        env:
+          server: ${{ vars.DEPLOY_USER }}@${{ vars.DEPLOY_HOST }}
+          port: ${{ vars.DEPLOY_PORT }}
+        run: |
+          ssh -p "$port" "$server" bash -se -- "$GITHUB_SHA" <<'SANDBOX'
+            cd /root/quanzhandemo
+            commit=$1
+            git fetch origin main
+            if [ "$(git rev-parse FETCH_HEAD)" != "$commit" ]; then
+              echo "main 已有新的提交，请查看最新一次推送的发布结果"
+              exit 1
+            fi
+            git merge --ff-only "$commit"
+            backend/.venv/bin/pip install -r backend/requirements.server.txt
+            supervisorctl restart quanzhandemo-backend
+            sleep 3
+            curl -fsS http://127.0.0.1:28572/api/health
+          SANDBOX
+
+      - name: 上传前端构建产物
+        env:
+          server: ${{ vars.DEPLOY_USER }}@${{ vars.DEPLOY_HOST }}
+          port: ${{ vars.DEPLOY_PORT }}
+        run: rsync -avz --delete -e "ssh -p $port" out/ "$server:/root/quanzhandemo/out/"
