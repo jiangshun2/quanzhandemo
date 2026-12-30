@@ -1,0 +1,10 @@
+# .env 里可能有数据库密码，不能打进镜像
+.env
+# 本地虚拟环境不能复制进 Linux 容器
+.venv/
+# Python 缓存文件没必要进镜像
+__pycache__/
+*.pyc
+# 本地运行数据和日志不进镜像
+history.db
+*.log
