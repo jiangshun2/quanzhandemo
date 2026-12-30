@@ -37,6 +37,18 @@ services:
         condition: service_healthy
         # condition（条件）：service_healthy 表示服务已经健康可用
 
+  frontend:
+    # frontend 是前端服务的名字
+    build: .
+    # build（构建）：用项目根目录的 Dockerfile 构建前端镜像
+    ports:
+      # ports（端口映射）：本机 3000 转发到前端容器 80
+      - "3000:80"
+    depends_on:
+      # depends_on（依赖于）：前端启动前先把后端拉起来，
+      # 因为 nginx 会把 /api/ 请求转发给 backend 服务
+      - backend
+
 volumes:
   # volumes（数据卷）：声明一个名为 pgdata 的持久化数据卷
   pgdata:

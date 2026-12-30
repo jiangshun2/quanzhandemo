@@ -1,0 +1,11 @@
+# 为什么忽略这些，构建前端不需要它们，带进去只会让构建上下文变大，
+# 还可能把本地 .env 误带进镜像。
+.git
+node_modules
+.next
+out
+.env
+.env.*
+!.env.example
+backend
+*.log
