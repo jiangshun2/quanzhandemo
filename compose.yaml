@@ -21,6 +21,8 @@ services:
 
   backend:
     # backend 是后端服务的名字
+    image: ghcr.io/jiangshun2/quanzhandemo-backend:latest
+# image（镜像）：服务器部署时优先拉 GHCR 上推好的后端镜像
     build: ./backend
     # build（构建）：用 backend 文件夹里的 Dockerfile 构建后端镜像
     ports:
@@ -39,6 +41,8 @@ services:
 
   frontend:
     # frontend 是前端服务的名字
+    image: ghcr.io/jiangshun2/quanzhandemo-frontend:latest
+# image（镜像）：服务器部署时优先拉 GHCR 上推好的前端镜像
     build: .
     # build（构建）：用项目根目录的 Dockerfile 构建前端镜像
     ports:
